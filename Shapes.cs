@@ -4,160 +4,121 @@ using OpenTK.Mathematics;
 namespace Egc;
 
 /// <summary>
-/// Fabrica de forme 3D (completă, rezolvată în laboratorul 5): fiecare metodă calculează vârfurile și indicii unei forme (mesh procedural)
-/// și construiește un obiect Mesh. Un vârf = 6 float: x, y, z, r, g, b (ca în laboratoarele 2–4).
-/// Formele sunt descrise în object space, cu centrul în origine; locul, mărimea și rotația
-/// din scenă sunt date de matricea model (Transform3D).
-///
-/// Regula sensului de parcurgere: privită DIN AFARA obiectului, fiecare față are vârfurile
-/// în sens trigonometric (invers acelor de ceasornic). Cu tasta C (eliminarea fețelor din spate)
-/// fețele parcurse greșit dispar, deci greșelile se văd imediat.
+/// Fabrica de forme 3D (completă): fiecare metodă calculează vârfurile și indicii unei forme
+/// și construiește un obiect Mesh. Formele sunt descrise în object space, cu centrul în origine.
+/// Fiecare vârf are poziție, culoare (implicit albă: culoarea obiectului vine din Tint),
+/// coordonatele (u, v) și, NOU în laboratorul 8, NORMALA (secțiunea 2):
+///  - Quad, Cube: normala feței, aceeași în cele 4 vârfuri ale ei (muchii "dure");
+///  - Sphere: poziția vârfului împărțită la rază (punctul de pe sferă privit din centru);
+///  - Cylinder: pe lateral direcția radială (x, 0, z), pe capace ±Y;
+///  - Torus: direcția de la cercul central al torului spre punct;
+///  - SharedCube, HeightField: calculate din triunghiuri, cu Mesh.ComputeNormals (TODO 8.5).
+/// Regula sensului de parcurgere (laboratorul 5): privită din afară, fiecare față are vârfurile
+/// în sens trigonometric; atunci produsul vectorial (b − a) × (c − a) arată spre exterior.
 /// </summary>
 public static class Shapes
 {
-    // =====================================================================================
-    // Forme pentru orientare (linii)
-    // =====================================================================================
-
     /// <summary>
     /// Grila de pe podea (planul y = 0): linii paralele cu axele X și Z, din <paramref name="step"/>
     /// în <paramref name="step"/> unități, între -<paramref name="halfSize"/> și +<paramref name="halfSize"/>.
     /// </summary>
     public static Mesh Grid(int halfSize, float step, Color4 color)
     {
-        int linesPerDirection = 2 * halfSize + 1;
-        var vertices = new float[linesPerDirection * 2 * 2 * Mesh.FloatsPerVertex];   // 2 direcții × 2 capete
-        var indices = new uint[linesPerDirection * 2 * 2];
-
-        float extent = halfSize * step;
+        int lines = (int)(2 * halfSize / step) + 1;
+        var vertices = new float[lines * 4 * Mesh.FloatsPerVertex];
+        var indices = new uint[lines * 4];
         int v = 0;
-        for (int k = -halfSize; k <= halfSize; k++)
+        for (int i = 0; i < lines; i++)
         {
-            float c = k * step;
-            // linie paralelă cu axa Z (x = c)
-            SetVertex(vertices, v++, c, 0.0f, -extent, color);
-            SetVertex(vertices, v++, c, 0.0f,  extent, color);
-            // linie paralelă cu axa X (z = c)
-            SetVertex(vertices, v++, -extent, 0.0f, c, color);
-            SetVertex(vertices, v++,  extent, 0.0f, c, color);
+            float c = -halfSize + i * step;
+            SetVertex(vertices, v++, new Vector3(c, 0, -halfSize), color, 0, 0, Vector3.UnitY);
+            SetVertex(vertices, v++, new Vector3(c, 0, halfSize), color, 0, 0, Vector3.UnitY);
+            SetVertex(vertices, v++, new Vector3(-halfSize, 0, c), color, 0, 0, Vector3.UnitY);
+            SetVertex(vertices, v++, new Vector3(halfSize, 0, c), color, 0, 0, Vector3.UnitY);
         }
-        for (int i = 0; i < indices.Length; i++)
-        {
-            indices[i] = (uint)i;   // fiecare pereche de vârfuri consecutive = o linie
-        }
-
+        for (int i = 0; i < indices.Length; i++) indices[i] = (uint)i;
         return new Mesh(vertices, indices, PrimitiveType.Lines);
     }
-
-    /// <summary>Cele trei axe ale lumii, din origine: X roșu, Y verde, Z albastru.</summary>
-    public static Mesh Axes(float length)
-    {
-        var vertices = new float[6 * Mesh.FloatsPerVertex];
-        SetVertex(vertices, 0, 0, 0, 0,        1, 0, 0);
-        SetVertex(vertices, 1, length, 0, 0,   1, 0, 0);
-        SetVertex(vertices, 2, 0, 0, 0,        0, 1, 0);
-        SetVertex(vertices, 3, 0, length, 0,   0, 1, 0);
-        SetVertex(vertices, 4, 0, 0, 0,        0, 0, 1);
-        SetVertex(vertices, 5, 0, 0, length,   0, 0, 1);
-        uint[] indices = { 0, 1, 2, 3, 4, 5 };
-        return new Mesh(vertices, indices, PrimitiveType.Lines);
-    }
-
-    // =====================================================================================
-    // Forme 3D (triunghiuri)
-    // =====================================================================================
 
     /// <summary>
-    /// Piramida cu baza pătrată (latura 1, înălțimea 1), centrată în origine. EXEMPLU COMPLET:
-    /// fiecare față are culoarea ei, deci vârfurile NU sunt partajate între fețe:
-    /// 4 fețe laterale × 3 vârfuri + baza × 4 vârfuri = 16 vârfuri.
+    /// Dreptunghiul de lățime <paramref name="width"/> și înălțime <paramref name="height"/>,
+    /// în planul XY, cu fața (și normala) spre +Z. Doar 4 vârfuri, oricât de mare ar fi.
     /// </summary>
-    public static Mesh Pyramid()
+    public static Mesh Quad(float width = 1.0f, float height = 1.0f)
     {
-        const float h = 0.5f;
-        var vertices = new float[16 * Mesh.FloatsPerVertex];
-        var indices = new uint[4 * 3 + 6];
-
-        var apex = new Vector3(0, h, 0);
-        Vector3 frontLeft = new(-h, -h, h), frontRight = new(h, -h, h);
-        Vector3 backRight = new(h, -h, -h), backLeft = new(-h, -h, -h);
-
-        // Fețele laterale: două colțuri ale bazei (de la stânga la dreapta, privind din afară) + vârful.
-        AddTriangle(vertices, indices, 0, frontLeft, frontRight, apex, ColorUtil.FromHsv(0.00f, 0.8f, 1.0f));  // față (+Z)
-        AddTriangle(vertices, indices, 1, frontRight, backRight, apex, ColorUtil.FromHsv(0.15f, 0.8f, 1.0f));  // dreapta (+X)
-        AddTriangle(vertices, indices, 2, backRight, backLeft, apex,   ColorUtil.FromHsv(0.30f, 0.8f, 1.0f));  // spate (-Z)
-        AddTriangle(vertices, indices, 3, backLeft, frontLeft, apex,   ColorUtil.FromHsv(0.55f, 0.8f, 1.0f));  // stânga (-X)
-
-        // Baza (-Y), privită de dedesubt: un pătrat = 4 vârfuri (12..15) și 6 indici (12..17).
-        Color4 baseColor = new(0.35f, 0.35f, 0.35f, 1.0f);
-        SetVertex(vertices, 12, backLeft, baseColor);
-        SetVertex(vertices, 13, backRight, baseColor);
-        SetVertex(vertices, 14, frontRight, baseColor);
-        SetVertex(vertices, 15, frontLeft, baseColor);
-        uint[] baseIndices = { 12, 13, 14, 14, 15, 12 };
-        baseIndices.CopyTo(indices, 12);
-
+        float w = width / 2.0f, h = height / 2.0f;
+        var vertices = new float[4 * Mesh.FloatsPerVertex];
+        var indices = new uint[6];
+        AddFace(vertices, indices, 0,
+                new Vector3(-w, -h, 0), new Vector3(w, -h, 0), new Vector3(w, h, 0), new Vector3(-w, h, 0),
+                Color4.White);
         return new Mesh(vertices, indices);
     }
 
     /// <summary>
-    /// Cubul cu latura 1, centrat în origine. Fiecare față are culoarea ei, deci fiecare față
-    /// are propriile 4 vârfuri: 6 fețe × 4 = 24 de vârfuri și 6 fețe × 6 = 36 de indici.
-    /// Culori: +X roșu, -X cyan, +Y verde, -Y magenta, +Z albastru, -Z galben
-    /// (axa pozitivă are culoarea axei, cea negativă culoarea complementară).
+    /// Cubul cu latura 1, centrat în origine: 6 fețe × 4 vârfuri = 24 de vârfuri.
+    /// Un colț al cubului apare de 3 ori, câte o dată pentru fiecare față, cu NORMALA FEȚEI:
+    /// așa muchiile rămân "dure" (secțiunea 2.4). Fiecare față are UV de la (0, 0) la (1, 1).
     /// </summary>
     public static Mesh Cube()
     {
-        const float h = 0.5f;   // jumătate din latură
+        const float h = 0.5f;
         var vertices = new float[24 * Mesh.FloatsPerVertex];
         var indices = new uint[36];
+        Color4 c = Color4.White;
 
-        // Fiecare față: cele 4 colțuri în sens trigonometric, privind fața din afara cubului
-        // (stânga-jos, dreapta-jos, dreapta-sus, stânga-sus).
-
-        // Fața 0: +Z (față). Privită din +Z: dreapta = +X, sus = +Y.
-        AddFace(vertices, indices, 0,
-                new Vector3(-h, -h, h), new Vector3(h, -h, h), new Vector3(h, h, h), new Vector3(-h, h, h),
-                new Color4(0.2f, 0.4f, 1.0f, 1.0f));
-
-        // Fața 1: +X (dreapta). Privită din +X: dreapta = -Z, sus = +Y.
-        AddFace(vertices, indices, 1,
-                new Vector3(h, -h, h), new Vector3(h, -h, -h), new Vector3(h, h, -h), new Vector3(h, h, h),
-                new Color4(1.0f, 0.2f, 0.2f, 1.0f));
-
-        // Fețele 2..5 (laboratorul 5). Pentru fiecare față, imaginați-vă că o priviți din afara cubului
-        //           și stabiliți direcțiile "dreapta" și "sus" (ca în comentariile de mai sus).
-
-        // Fața 2: -Z (spate). Privită din -Z: dreapta = -X, sus = +Y.
-        AddFace(vertices, indices, 2,
-                new Vector3(h, -h, -h), new Vector3(-h, -h, -h), new Vector3(-h, h, -h), new Vector3(h, h, -h),
-                new Color4(1.0f, 0.9f, 0.2f, 1.0f));
-
-        // Fața 3: -X (stânga). Privită din -X: dreapta = +Z, sus = +Y.
-        AddFace(vertices, indices, 3,
-                new Vector3(-h, -h, -h), new Vector3(-h, -h, h), new Vector3(-h, h, h), new Vector3(-h, h, -h),
-                new Color4(0.2f, 0.9f, 0.9f, 1.0f));
-
-        // Fața 4: +Y (sus). Privită de deasupra: dreapta = +X, sus = -Z.
-        AddFace(vertices, indices, 4,
-                new Vector3(-h, h, h), new Vector3(h, h, h), new Vector3(h, h, -h), new Vector3(-h, h, -h),
-                new Color4(0.3f, 0.9f, 0.3f, 1.0f));
-
-        // Fața 5: -Y (jos). Privită de dedesubt: dreapta = +X, sus = +Z.
-        AddFace(vertices, indices, 5,
-                new Vector3(-h, -h, -h), new Vector3(h, -h, -h), new Vector3(h, -h, h), new Vector3(-h, -h, h),
-                new Color4(0.9f, 0.3f, 0.9f, 1.0f));
+        AddFace(vertices, indices, 0,   // +Z (față)
+                new Vector3(-h, -h, h), new Vector3(h, -h, h), new Vector3(h, h, h), new Vector3(-h, h, h), c);
+        AddFace(vertices, indices, 1,   // +X (dreapta)
+                new Vector3(h, -h, h), new Vector3(h, -h, -h), new Vector3(h, h, -h), new Vector3(h, h, h), c);
+        AddFace(vertices, indices, 2,   // -Z (spate)
+                new Vector3(h, -h, -h), new Vector3(-h, -h, -h), new Vector3(-h, h, -h), new Vector3(h, h, -h), c);
+        AddFace(vertices, indices, 3,   // -X (stânga)
+                new Vector3(-h, -h, -h), new Vector3(-h, -h, h), new Vector3(-h, h, h), new Vector3(-h, h, -h), c);
+        AddFace(vertices, indices, 4,   // +Y (sus)
+                new Vector3(-h, h, h), new Vector3(h, h, h), new Vector3(h, h, -h), new Vector3(-h, h, -h), c);
+        AddFace(vertices, indices, 5,   // -Y (jos)
+                new Vector3(-h, -h, -h), new Vector3(h, -h, -h), new Vector3(h, -h, h), new Vector3(-h, -h, h), c);
 
         return new Mesh(vertices, indices);
     }
 
     /// <summary>
-    /// Sfera UV de rază <paramref name="radius"/>: o grilă de (stacks + 1) × (slices + 1) vârfuri,
-    /// așezată pe sferă prin coordonatele u (de-a lungul paralelelor) și v (de-a lungul meridianelor).
-    /// Culoarea vârfului arată coordonatele lui UV: roșu = u, verde = v.
+    /// NOU: același cub, dar cu doar 8 vârfuri, COMUNE fețelor vecine (ca în laboratorul 3).
+    /// Normalele se calculează cu ComputeNormals: fiecare colț primește media normalelor celor trei
+    /// fețe, deci arată în diagonală. Exemplul "greșit" al secțiunii 2.4.
     /// </summary>
-    /// <param name="slices">Numărul de felii verticale (meridiane), de exemplu 32.</param>
-    /// <param name="stacks">Numărul de benzi orizontale (paralele), de exemplu 16.</param>
+    public static Mesh SharedCube()
+    {
+        const float h = 0.5f;
+        Vector3[] corners =
+        {
+            new(-h, -h, h), new(h, -h, h), new(h, h, h), new(-h, h, h),       // 0..3: fața +Z
+            new(-h, -h, -h), new(h, -h, -h), new(h, h, -h), new(-h, h, -h),   // 4..7: fața -Z
+        };
+        var vertices = new float[8 * Mesh.FloatsPerVertex];
+        for (int i = 0; i < 8; i++)
+        {
+            SetVertex(vertices, i, corners[i], Color4.White, 0, 0, Vector3.Zero);
+        }
+        uint[] indices =
+        {
+            0, 1, 2, 2, 3, 0,   // +Z
+            1, 5, 6, 6, 2, 1,   // +X
+            5, 4, 7, 7, 6, 5,   // -Z
+            4, 0, 3, 3, 7, 4,   // -X
+            3, 2, 6, 6, 7, 3,   // +Y
+            4, 5, 1, 1, 0, 4,   // -Y
+        };
+        var mesh = new Mesh(vertices, indices);
+        mesh.ComputeNormals();
+        return mesh;
+    }
+
+    /// <summary>
+    /// Sfera UV de rază <paramref name="radius"/> (laboratorul 5): o grilă de (stacks + 1) × (slices + 1) vârfuri.
+    /// Normala unui punct de pe sferă este direcția din centru spre el: poziția / rază.
+    /// </summary>
     public static Mesh Sphere(float radius, int slices, int stacks)
     {
         int columns = slices + 1;   // ultima coloană (u = 1) dublează prima (u = 0): "cusătura"
@@ -165,28 +126,21 @@ public static class Shapes
         var vertices = new float[rows * columns * Mesh.FloatsPerVertex];
         var indices = new uint[stacks * slices * 6];
 
-        // 1. Vârfurile: rândul i (de jos în sus), coloana j (spre est).
         for (int i = 0; i < rows; i++)
         {
             float v = (float)i / stacks;                          // 0 la polul sud, 1 la polul nord
-            float latitude = -MathF.PI / 2.0f + v * MathF.PI;     // unghiul față de ecuator: -90° .. +90°
-
+            float latitude = -MathF.PI / 2.0f + v * MathF.PI;
             for (int j = 0; j < columns; j++)
             {
-                float u = (float)j / slices;                      // 0 .. 1 în jurul sferei
-                float longitude = u * 2.0f * MathF.PI;            // 0° .. 360°
-
-                // poziția vârfului (coordonate sferice -> carteziene)
-                float ring = radius * MathF.Cos(latitude);        // raza paralelei pe care se află vârful
-                float x = ring * MathF.Cos(longitude);
-                float y = radius * MathF.Sin(latitude);
-                float z = -ring * MathF.Sin(longitude);
-
-                SetVertex(vertices, i * columns + j, x, y, z, u, v, 0.35f);
+                float u = (float)j / slices;
+                float longitude = u * 2.0f * MathF.PI;
+                var normal = new Vector3(MathF.Cos(latitude) * MathF.Cos(longitude),
+                                         MathF.Sin(latitude),
+                                         -MathF.Cos(latitude) * MathF.Sin(longitude));
+                SetVertex(vertices, i * columns + j, radius * normal, Color4.White, u, v, normal);
             }
         }
 
-        // 2. Indicii: fiecare celulă a grilei (un "dreptunghi" curbat) = 2 triunghiuri.
         int k = 0;
         for (int i = 0; i < stacks; i++)
         {
@@ -196,45 +150,33 @@ public static class Shapes
                 uint bottomRight = bottomLeft + 1;
                 uint topLeft = bottomLeft + (uint)columns;
                 uint topRight = topLeft + 1;
-
-                // cele două triunghiuri ale celulei, în sens trigonometric privite din afară
-                indices[k++] = bottomLeft;
-                indices[k++] = bottomRight;
-                indices[k++] = topRight;
-
-                indices[k++] = topRight;
-                indices[k++] = topLeft;
-                indices[k++] = bottomLeft;
+                indices[k++] = bottomLeft; indices[k++] = bottomRight; indices[k++] = topRight;
+                indices[k++] = topRight; indices[k++] = topLeft; indices[k++] = bottomLeft;
             }
         }
-
         return new Mesh(vertices, indices);
     }
 
     /// <summary>
-    /// Cilindrul cu axa pe Y, de rază <paramref name="radius"/> și înălțime
-    /// <paramref name="height"/>, cu <paramref name="segments"/> segmente pe circumferință.
-    /// Suprafața laterală = o grilă cu 2 rânduri (ca sfera, cu un singur "stack"); capacele = evantaie.
+    /// Cilindrul cu axa pe Y, de rază <paramref name="radius"/> și înălțime <paramref name="height"/>.
+    /// Marginea capacelor are vârfuri DUBLE: o dată cu normala laterală, o dată cu normala capacului.
     /// </summary>
     public static Mesh Cylinder(float radius, float height, int segments)
     {
         int columns = segments + 1;
-        // vârfuri: lateral 2 × columns, capac sus 1 + segments, capac jos 1 + segments
         int vertexCount = 2 * columns + 2 * (segments + 1);
         var vertices = new float[vertexCount * Mesh.FloatsPerVertex];
         var indices = new uint[segments * 6 + 2 * segments * 3];
         float half = height / 2.0f;
 
-        // Suprafața laterală: rândul 0 jos, rândul 1 sus; culoarea = nuanța după unghi.
         for (int j = 0; j < columns; j++)
         {
             float u = (float)j / segments;
             float angle = u * 2.0f * MathF.PI;
-            float x = radius * MathF.Cos(angle);
-            float z = -radius * MathF.Sin(angle);
-            Color4 color = ColorUtil.FromHsv(u, 0.7f, 1.0f);
-            SetVertex(vertices, j, x, -half, z, color);
-            SetVertex(vertices, columns + j, x, half, z, color);
+            var normal = new Vector3(MathF.Cos(angle), 0, -MathF.Sin(angle));
+            Vector3 p = radius * normal;
+            SetVertex(vertices, j, p - half * Vector3.UnitY, Color4.White, u, 0.0f, normal);
+            SetVertex(vertices, columns + j, p + half * Vector3.UnitY, Color4.White, u, 1.0f, normal);
         }
 
         int k = 0;
@@ -245,77 +187,142 @@ public static class Shapes
             indices[k++] = tr; indices[k++] = tl; indices[k++] = bl;
         }
 
-        // Capacele: centrul + colțurile, ca poligonul regulat din laboratorul 3.
         int top = 2 * columns;
         int bottom = top + segments + 1;
-        Color4 topColor = new(0.9f, 0.9f, 0.9f, 1.0f), bottomColor = new(0.4f, 0.4f, 0.4f, 1.0f);
-        SetVertex(vertices, top, 0, half, 0, topColor);
-        SetVertex(vertices, bottom, 0, -half, 0, bottomColor);
+        SetVertex(vertices, top, new Vector3(0, half, 0), Color4.White, 0.5f, 0.5f, Vector3.UnitY);
+        SetVertex(vertices, bottom, new Vector3(0, -half, 0), Color4.White, 0.5f, 0.5f, -Vector3.UnitY);
         for (int j = 0; j < segments; j++)
         {
             float angle = 2.0f * MathF.PI * j / segments;
-            float x = radius * MathF.Cos(angle);
-            float z = -radius * MathF.Sin(angle);
-            SetVertex(vertices, top + 1 + j, x, half, z, topColor);
-            SetVertex(vertices, bottom + 1 + j, x, -half, z, bottomColor);
+            float c = MathF.Cos(angle), s = MathF.Sin(angle);
+            SetVertex(vertices, top + 1 + j, new Vector3(radius * c, half, -radius * s), Color4.White,
+                      0.5f + 0.5f * c, 0.5f + 0.5f * s, Vector3.UnitY);
+            SetVertex(vertices, bottom + 1 + j, new Vector3(radius * c, -half, -radius * s), Color4.White,
+                      0.5f + 0.5f * c, 0.5f + 0.5f * s, -Vector3.UnitY);
         }
         for (int j = 0; j < segments; j++)
         {
             uint a = (uint)(1 + j), b = (uint)(1 + (j + 1) % segments);
-            // sus: privit de deasupra, unghiul crește în sens trigonometric
             indices[k++] = (uint)top; indices[k++] = (uint)top + a; indices[k++] = (uint)top + b;
-            // jos: privit de dedesubt, sensul se inversează
             indices[k++] = (uint)bottom; indices[k++] = (uint)bottom + b; indices[k++] = (uint)bottom + a;
         }
-
         return new Mesh(vertices, indices);
     }
 
-    // =====================================================================================
-    // NOU (laboratorul 6): forme "albe", umbrite simplu, pentru obiectele colorate prin nuanță (Tint)
-    // =====================================================================================
-    // Nu avem încă iluminare (vine într-un laborator viitor). Ca obiectele să nu arate "plate",
-    // fiecare vârf primește un gri care depinde de orientarea suprafeței față de o lumină fixă,
-    // venită de sus și din față. Culoarea propriu-zisă se dă prin SceneObject.Tint.
-
-    /// <summary>Cubul cu latura 1, gri umbrit (fața de sus cea mai luminoasă).</summary>
-    public static Mesh ShadedCube()
+    /// <summary>
+    /// NOU: torul ("gogoașa") cu axa pe Y: cercul central are raza <paramref name="major"/>,
+    /// tubul are raza <paramref name="minor"/>. Pentru unghiurile u (în jurul axei) și v (în jurul tubului):
+    ///   centrul tubului c = major · (cos u, 0, −sin u), normala n = cos v · (cos u, 0, −sin u) + sin v · (0, 1, 0),
+    ///   punctul p = c + minor · n.
+    /// </summary>
+    public static Mesh Torus(float major, float minor, int segments, int sides)
     {
-        Vector3[] faceNormals = { Vector3.UnitZ, Vector3.UnitX, -Vector3.UnitZ, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY };
-        return Recolor(Cube(), (vertex, _) => faceNormals[vertex / 4]);
-    }
+        int columns = segments + 1, rows = sides + 1;
+        var vertices = new float[rows * columns * Mesh.FloatsPerVertex];
+        var indices = new uint[segments * sides * 6];
 
-    /// <summary>Sfera de rază <paramref name="radius"/>, gri umbrit.</summary>
-    public static Mesh ShadedSphere(float radius, int slices, int stacks) =>
-        Recolor(Sphere(radius, slices, stacks), (_, position) => position.Normalized());
-
-    /// <summary>Cilindrul cu axa pe Y, gri umbrit.</summary>
-    public static Mesh ShadedCylinder(float radius, float height, int segments)
-    {
-        int lateral = 2 * (segments + 1);       // vârfurile suprafeței laterale (vezi Cylinder)
-        int top = lateral;                      // primul vârf al capacului de sus
-        int bottom = top + segments + 1;        // primul vârf al capacului de jos
-        return Recolor(Cylinder(radius, height, segments), (vertex, position) =>
-            vertex < lateral ? new Vector3(position.X, 0, position.Z).Normalized()
-          : vertex < bottom ? Vector3.UnitY
-          : -Vector3.UnitY);
-    }
-
-    private static readonly Vector3 LightDirection = new Vector3(0.4f, 1.0f, 0.6f).Normalized();
-
-    /// <summary>Înlocuiește culoarea fiecărui vârf cu un gri: 0.45 (în umbră) .. 1.0 (spre lumină).</summary>
-    private static Mesh Recolor(Mesh mesh, Func<int, Vector3, Vector3> normalOf)
-    {
-        for (int vertex = 0; vertex < mesh.VertexCount; vertex++)
+        for (int i = 0; i < rows; i++)
         {
-            int i = vertex * Mesh.FloatsPerVertex;
-            var position = new Vector3(mesh.Vertices[i], mesh.Vertices[i + 1], mesh.Vertices[i + 2]);
-            float light = MathF.Max(0.0f, Vector3.Dot(normalOf(vertex, position), LightDirection));
-            float gray = 0.45f + 0.55f * light;
-            mesh.SetColor(vertex, gray, gray, gray);
+            float v = (float)i / sides;
+            float b = v * 2.0f * MathF.PI;
+            for (int j = 0; j < columns; j++)
+            {
+                float u = (float)j / segments;
+                float a = u * 2.0f * MathF.PI;
+                var radial = new Vector3(MathF.Cos(a), 0, -MathF.Sin(a));
+                Vector3 normal = MathF.Cos(b) * radial + MathF.Sin(b) * Vector3.UnitY;
+                SetVertex(vertices, i * columns + j, major * radial + minor * normal, Color4.White, u, v, normal);
+            }
         }
-        mesh.UpdateVertices();   // datele noi trebuie copiate în VBO
+
+        int k = 0;
+        for (int i = 0; i < sides; i++)
+        {
+            for (int j = 0; j < segments; j++)
+            {
+                uint p0 = (uint)(i * columns + j), p1 = p0 + 1, p3 = p0 + (uint)columns, p2 = p3 + 1;
+                indices[k++] = p0; indices[k++] = p1; indices[k++] = p2;
+                indices[k++] = p2; indices[k++] = p3; indices[k++] = p0;
+            }
+        }
+        return new Mesh(vertices, indices);
+    }
+
+    /// <summary>
+    /// NOU: o suprafață de înălțime y = height(x, z), pe pătratul [−size/2, size/2]², cu
+    /// <paramref name="cells"/> × <paramref name="cells"/> celule. Vârfurile sunt COMUNE celulelor vecine,
+    /// iar normalele se calculează din triunghiuri (ComputeNormals, TODO 8.5): suprafața pare netedă.
+    /// </summary>
+    public static Mesh HeightField(float size, int cells, Func<float, float, float> height)
+    {
+        int n = cells + 1;
+        var vertices = new float[n * n * Mesh.FloatsPerVertex];
+        var indices = new uint[cells * cells * 6];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = 0; j < n; j++)
+            {
+                float u = (float)j / cells, v = (float)i / cells;
+                float x = (u - 0.5f) * size, z = (0.5f - v) * size;   // v crește spre −Z (spre "nord")
+                SetVertex(vertices, i * n + j, new Vector3(x, height(x, z), z), Color4.White, u, v, Vector3.UnitY);
+            }
+        }
+        int k = 0;
+        for (int i = 0; i < cells; i++)
+        {
+            for (int j = 0; j < cells; j++)
+            {
+                uint p0 = (uint)(i * n + j), p1 = p0 + 1, p3 = p0 + (uint)n, p2 = p3 + 1;
+                indices[k++] = p0; indices[k++] = p1; indices[k++] = p2;
+                indices[k++] = p2; indices[k++] = p3; indices[k++] = p0;
+            }
+        }
+        var mesh = new Mesh(vertices, indices);
+        mesh.ComputeNormals();
         return mesh;
+    }
+
+    /// <summary>
+    /// NOU: aceeași formă, cu vârfurile DESPĂRȚITE: fiecare triunghi primește trei vârfuri proprii
+    /// (copii), apoi normalele se calculează din nou. Fiecare vârf aparține unui singur triunghi, deci
+    /// primește normala feței: forma apare FAȚETATĂ ("flat shading"), secțiunea 2.4.
+    /// </summary>
+    public static Mesh Faceted(Mesh source)
+    {
+        int count = source.Indices.Length;
+        var vertices = new float[count * Mesh.FloatsPerVertex];
+        var indices = new uint[count];
+        for (int i = 0; i < count; i++)
+        {
+            Array.Copy(source.Vertices, (int)source.Indices[i] * Mesh.FloatsPerVertex,
+                       vertices, i * Mesh.FloatsPerVertex, Mesh.FloatsPerVertex);
+            indices[i] = (uint)i;
+        }
+        var mesh = new Mesh(vertices, indices);
+        mesh.ComputeNormals();
+        return mesh;
+    }
+
+    /// <summary>
+    /// NOU: segmentele care arată normalele formei <paramref name="source"/> (tasta V): câte o linie
+    /// pentru fiecare vârf, din punctul lui. Ambele capete au poziția și normala vârfului; u = 0 la
+    /// început și u = 1 la vârf. Shaderul normals.vert mută capătul cu u = 1 de-a lungul normalei,
+    /// transformată cu matricea normalelor (secțiunea 3).
+    /// </summary>
+    public static Mesh NormalLines(Mesh source)
+    {
+        int count = source.VertexCount;
+        var vertices = new float[2 * count * Mesh.FloatsPerVertex];
+        var indices = new uint[2 * count];
+        for (int v = 0; v < count; v++)
+        {
+            Vector3 p = source.GetPosition(v), n = source.GetNormal(v);
+            SetVertex(vertices, 2 * v, p, new Color4(1.0f, 0.85f, 0.2f, 1.0f), 0, 0, n);
+            SetVertex(vertices, 2 * v + 1, p, new Color4(1.0f, 1.0f, 0.7f, 1.0f), 1, 0, n);
+            indices[2 * v] = (uint)(2 * v);
+            indices[2 * v + 1] = (uint)(2 * v + 1);
+        }
+        return new Mesh(vertices, indices, PrimitiveType.Lines);
     }
 
     // =====================================================================================
@@ -323,53 +330,40 @@ public static class Shapes
     // =====================================================================================
 
     /// <summary>
-    /// Scrie fața <paramref name="face"/> a unei forme compuse din patrulatere: vârfurile
-    /// 4·face .. 4·face + 3 și indicii 6·face .. 6·face + 5 (triunghiurile a-b-c și c-d-a).
-    /// Colțurile a, b, c, d trebuie date în sens trigonometric, privind fața din afară.
+    /// Scrie fața <paramref name="face"/> a unei forme compuse din patrulatere. Colțurile a, b, c, d
+    /// (în sens trigonometric, privind fața din afară) primesc UV (0,0), (1,0), (1,1), (0,1)
+    /// și toate patru aceeași normală: normala feței, (b − a) × (c − a) normalizată.
     /// </summary>
     private static void AddFace(float[] vertices, uint[] indices, int face,
                                 Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color4 color)
     {
+        Vector3 normal = Vector3.Cross(b - a, c - a).Normalized();
         int first = 4 * face;
-        SetVertex(vertices, first, a, color);
-        SetVertex(vertices, first + 1, b, color);
-        SetVertex(vertices, first + 2, c, color);
-        SetVertex(vertices, first + 3, d, color);
+        SetVertex(vertices, first, a, color, 0, 0, normal);
+        SetVertex(vertices, first + 1, b, color, 1, 0, normal);
+        SetVertex(vertices, first + 2, c, color, 1, 1, normal);
+        SetVertex(vertices, first + 3, d, color, 0, 1, normal);
 
         uint f = (uint)first;
         int k = 6 * face;
-        indices[k] = f;         indices[k + 1] = f + 1; indices[k + 2] = f + 2;   // a, b, c
-        indices[k + 3] = f + 2; indices[k + 4] = f + 3; indices[k + 5] = f;       // c, d, a
+        indices[k] = f;         indices[k + 1] = f + 1; indices[k + 2] = f + 2;
+        indices[k + 3] = f + 2; indices[k + 4] = f + 3; indices[k + 5] = f;
     }
 
-    /// <summary>Scrie triunghiul <paramref name="face"/>: vârfurile 3·face .. 3·face + 2 și indicii lor.</summary>
-    private static void AddTriangle(float[] vertices, uint[] indices, int face,
-                                    Vector3 a, Vector3 b, Vector3 c, Color4 color)
-    {
-        int first = 3 * face;
-        SetVertex(vertices, first, a, color);
-        SetVertex(vertices, first + 1, b, color);
-        SetVertex(vertices, first + 2, c, color);
-        indices[first] = (uint)first;
-        indices[first + 1] = (uint)first + 1;
-        indices[first + 2] = (uint)first + 2;
-    }
-
-    /// <summary>Scrie un vârf (poziție + culoare) în tabloul <paramref name="vertices"/>, pe poziția <paramref name="index"/>.</summary>
-    private static void SetVertex(float[] vertices, int index, float x, float y, float z, float r, float g, float b)
+    /// <summary>Scrie un vârf (poziție, culoare, UV, normală) în tabloul <paramref name="vertices"/>.</summary>
+    private static void SetVertex(float[] vertices, int index, Vector3 p, Color4 color, float u, float v, Vector3 n)
     {
         int i = index * Mesh.FloatsPerVertex;
-        vertices[i] = x;
-        vertices[i + 1] = y;
-        vertices[i + 2] = z;
-        vertices[i + 3] = r;
-        vertices[i + 4] = g;
-        vertices[i + 5] = b;
+        vertices[i] = p.X;
+        vertices[i + 1] = p.Y;
+        vertices[i + 2] = p.Z;
+        vertices[i + 3] = color.R;
+        vertices[i + 4] = color.G;
+        vertices[i + 5] = color.B;
+        vertices[i + 6] = u;
+        vertices[i + 7] = v;
+        vertices[i + 8] = n.X;
+        vertices[i + 9] = n.Y;
+        vertices[i + 10] = n.Z;
     }
-
-    private static void SetVertex(float[] vertices, int index, float x, float y, float z, Color4 color) =>
-        SetVertex(vertices, index, x, y, z, color.R, color.G, color.B);
-
-    private static void SetVertex(float[] vertices, int index, Vector3 p, Color4 color) =>
-        SetVertex(vertices, index, p.X, p.Y, p.Z, color.R, color.G, color.B);
 }

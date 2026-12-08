@@ -4,219 +4,204 @@ using OpenTK.Windowing.GraphicsLibraryFramework;
 namespace Egc;
 
 /// <summary>
-/// Scena laboratorului. Are patru zone, câte una pentru fiecare problemă:
-///  - în spate, la stânga: patru cuburi care fac același drum, fiecare cu alt easing (P2);
-///  - în spate, la dreapta: o bilă care urmează un traseu dat prin cadre-cheie (P3);
-///  - în față: jucătorul, condus de la tastatură (P4);
-///  - sus, în fundal: un mini-sistem solar, construit ierarhic (P5*).
-/// Toate animațiile primesc timpul de JOC (dt), deci pauza și scara timpului (P1) le afectează pe toate.
+/// Scena laboratorului: o lumină punctiformă care se rotește deasupra unui rând de "exponate".
+/// De la stânga la dreapta:
+///   1. două sfere identice, cu puține fețe: stânga Gouraud (lit.vert), dreapta Phong (phong.frag)
+///      – P3, P4; tasta T schimbă numărul de fețe;
+///   2. două cuburi: 24 de vârfuri, cu normala fiecărei fețe (corect) și 8 vârfuri comune, cu normale
+///      calculate (ComputeNormals: muchiile dispar) – P5;
+///   3. o "lentilă": sferă scalată neuniform; normalele ei cer matricea normalelor – P2;
+///   4. o suprafață ondulată, cu normalele calculate din triunghiuri – P5; tasta O = netedă / fațetată;
+///   5. un tor, pentru reglarea materialului (uKs, uShininess) și Blinn-Phong – P6*.
+/// Podeaua este un singur dreptunghi (4 vârfuri): la Gouraud nu poate arăta pata de lumină (P4).
+/// Tasta M alege programul: comparație (sfera din dreapta Phong, restul Gouraud), totul Gouraud, totul Phong.
 /// </summary>
 public sealed class LabScene : Scene
 {
-    // Acțiunile proprii scenei.
-    private const string Restart = "repornește animațiile";
-    private const string ToggleEase = "easing pe traseul bilei";
+    private const string NextShading = "umbrirea: comparație / Gouraud / Phong";
+    private const string NextTessellation = "sferele: numărul de fețe";
+    private const string ToggleFaceted = "suprafața ondulată: netedă / fațetată";
 
-    // P2: cuburile cu easing.
-    private const float LaneStartX = -6.0f, LaneEndX = 2.0f, LaneDuration = 2.0f;
-    private static readonly Color4[] LaneColors =
-    {
-        new(1.0f, 0.3f, 0.3f, 1.0f),    // Linear: roșu
-        new(1.0f, 0.85f, 0.25f, 1.0f),  // EaseIn: galben
-        new(0.35f, 0.9f, 0.4f, 1.0f),   // EaseOut: verde
-        new(0.35f, 0.55f, 1.0f, 1.0f),  // EaseInOut: albastru
-    };
-    private readonly List<(SceneObject Cube, Tween Tween, string Name)> _lanes = new();
+    private static readonly string[] ShadingNames = { "comparație", "Gouraud", "Phong" };
+    private static readonly (int Slices, int Stacks)[] Tessellations = { (8, 4), (16, 8), (32, 16), (64, 32) };
 
-    // P3: bila pe traseu.
-    private readonly KeyframeTrack _path = new(1.25f);   // o cheie la fiecare 1,25 s
-    private SceneObject _ball = null!;
-    private float _pathTime;
+    // Același material (aceleași valori), două programe: Gouraud și Phong.
+    private Material _gouraud = null!, _phong = null!;
+    private int _shading;
 
-    // P4: jucătorul.
-    private PlayerController _player = null!;
+    private int _tessellation = 1;
+    private Mesh _sphereMesh = null!;
+    private SceneObject _sphereGouraud = null!, _spherePhong = null!;
+
+    private Mesh _waveSmooth = null!, _waveFaceted = null!;
+    private SceneObject _wave = null!;
+    private bool _faceted;
+
+    private SceneObject _lamp = null!;
 
     public override string Name => "laborator";
 
-    public override IEnumerable<string> ActionNames => new[]
+    public override IEnumerable<string> ActionNames => new[] { NextShading, NextTessellation, ToggleFaceted };
+
+    public override string Status
     {
-        Actions.Left, Actions.Right, Actions.Forward, Actions.Back, Actions.Jump, Restart, ToggleEase,
-    };
-
-    public override void Load(Input input)
-    {
-        CameraPosition = new Vector3(0.0f, 7.0f, 10.0f);
-        CameraTarget = new Vector3(0.5f, 0.8f, -3.0f);
-
-        // Tastele scenei: o acțiune poate avea mai multe taste și chiar un buton al mouse-ului.
-        input.Bind(Actions.Left, Keys.A, Keys.Left);
-        input.Bind(Actions.Right, Keys.D, Keys.Right);
-        input.Bind(Actions.Forward, Keys.W, Keys.Up);
-        input.Bind(Actions.Back, Keys.S, Keys.Down);
-        input.Bind(Actions.Jump, Keys.Space);
-        input.Bind(Restart, Keys.R);
-        input.Bind(Restart, MouseButton.Left);
-        input.Bind(ToggleEase, Keys.E);
-
-        Mesh grid = AddMesh(Shapes.Grid(10, 1.0f, new Color4(0.30f, 0.33f, 0.38f, 1.0f)));
-        Mesh cube = AddMesh(Shapes.ShadedCube());
-        Mesh sphere = AddMesh(Shapes.ShadedSphere(1.0f, 32, 16));
-        Mesh disk = AddMesh(Shapes.ShadedCylinder(0.5f, 0.02f, 24));
-
-        AddObject("podea", grid);
-
-        BuildEasingLanes(cube);
-        BuildPath(cube, sphere);
-        BuildPlayer(cube, disk);
-        BuildSolarSystem(sphere);
-    }
-
-    // --- P2: același drum, patru funcții de easing ---------------------------------------------
-
-    private void BuildEasingLanes(Mesh cube)
-    {
-        for (int k = 0; k < Easing.All.Length; k++)
+        get
         {
-            (string name, EasingFunction ease) = Easing.All[k];
-            float z = -7.0f + k * 1.3f;
-
-            // Plăcuțe gri la capetele drumului.
-            foreach (float x in new[] { LaneStartX, LaneEndX })
-            {
-                SceneObject tile = AddObject($"capăt {name}", cube);
-                tile.Transform.Position = new Vector3(x, 0.01f, z);
-                tile.Transform.Scale = new Vector3(0.8f, 0.02f, 0.8f);
-                tile.Tint = new Color4(0.55f, 0.55f, 0.6f, 1.0f);
-            }
-
-            SceneObject box = AddObject($"cub {name}", cube);
-            box.Transform.Scale = new Vector3(0.6f);
-            box.Tint = LaneColors[k];
-
-            var tween = new Tween(new Vector3(LaneStartX, 0.3f, z), new Vector3(LaneEndX, 0.3f, z),
-                                  LaneDuration, ease, pingPong: true);
-            box.Transform.Position = tween.From;
-            _lanes.Add((box, tween, name));
+            var (slices, stacks) = Tessellations[_tessellation];
+            return $"umbrire: {ShadingNames[_shading]} | sfere {slices}×{stacks} | undă {(_faceted ? "fațetată" : "netedă")}";
         }
     }
 
-    // --- P3: traseul bilei, dat prin cadre-cheie ----------------------------------------------
-
-    private void BuildPath(Mesh cube, Mesh sphere)
+    protected override void Load(Input input)
     {
-        // Patru chei, la câte 1,25 s; după ultima, bila revine singură la prima (un tur = 5 s).
-        _path.Add(new Vector3(4.5f, 0.4f, -7.0f))
-             .Add(new Vector3(8.0f, 0.4f, -7.0f))
-             .Add(new Vector3(8.0f, 3.0f, -3.0f))
-             .Add(new Vector3(4.5f, 0.4f, -3.0f));
+        CameraPosition = new Vector3(0.0f, 3.6f, 7.6f);
+        CameraTarget = new Vector3(0.0f, 1.45f, 0.0f);
 
-        // Un marcaj mic în locul fiecărei chei.
-        for (int i = 0; i < _path.Count; i++)
-        {
-            SceneObject marker = AddObject($"cheia {i}", cube);
-            marker.Transform.Position = _path.Keys[i];
-            marker.Transform.Scale = new Vector3(0.15f);
-            marker.Tint = new Color4(1.0f, 0.9f, 0.3f, 1.0f);
-        }
+        input.Bind(NextShading, Keys.M);
+        input.Bind(NextTessellation, Keys.T);
+        input.Bind(ToggleFaceted, Keys.O);
 
-        _ball = AddObject("bilă", sphere);
-        _ball.Transform.Scale = new Vector3(0.4f);
-        _ball.Tint = new Color4(1.0f, 0.55f, 0.2f, 1.0f);
-        _ball.Transform.Position = _path.Sample(0.0f);
+        // --- Materialul: aceleași valori pentru ambele programe --------------------------------
+        _gouraud = AddMaterial("material", "lit.vert", "gouraud.frag")
+            .Param("uKa", 0.0f, 1.0f, 0.15f)
+            .Param("uKd", 0.0f, 1.5f, 0.85f)
+            .Param("uKs", 0.0f, 1.5f, 0.6f)
+            .Param("uShininess", 1.0f, 256.0f, 32.0f);
+        _phong = AddMaterial("phong", "phong.vert", "phong.frag");
+        CopyMaterialValues();
+
+        // --- Formele ---------------------------------------------------------------------------
+        var (slices, stacks) = Tessellations[_tessellation];
+        _sphereMesh = AddMesh(Shapes.Sphere(0.6f, slices, stacks));
+        Mesh cube = AddMesh(Shapes.Cube());
+        Mesh sharedCube = AddMesh(Shapes.SharedCube());
+        Mesh lens = AddMesh(Shapes.Sphere(0.6f, 48, 24));
+        Mesh torus = AddMesh(Shapes.Torus(0.55f, 0.22f, 48, 24));
+        _waveSmooth = AddMesh(Shapes.HeightField(2.0f, 16, Wave));
+        _waveFaceted = AddMesh(Shapes.Faceted(_waveSmooth));
+        Mesh floor = AddMesh(Shapes.Quad(30.0f, 20.0f));
+        Mesh lamp = AddMesh(Shapes.Sphere(0.12f, 16, 8));
+
+        // --- Obiectele -------------------------------------------------------------------------
+        const float y = 1.0f;
+
+        SceneObject ground = AddObject("podea", floor, _gouraud);
+        ground.Transform.Rotation = new Vector3(-90, 0, 0);   // din planul XY în planul XZ, cu fața în sus
+        ground.Tint = new Color4(0.55f, 0.57f, 0.6f, 1.0f);
+        ground.ShowNormals = false;
+
+        var orange = new Color4(0.95f, 0.5f, 0.2f, 1.0f);
+        _sphereGouraud = AddObject("sferă Gouraud", _sphereMesh, _gouraud);
+        _sphereGouraud.Transform.Position = new Vector3(-5.0f, y, 0);
+        _sphereGouraud.Tint = orange;
+        _spherePhong = AddObject("sferă Phong", _sphereMesh, _phong);
+        _spherePhong.Transform.Position = new Vector3(-3.65f, y, 0);
+        _spherePhong.Tint = orange;
+
+        var blue = new Color4(0.3f, 0.5f, 0.95f, 1.0f);
+        SceneObject box = AddObject("cub (24 de vârfuri)", cube, _gouraud);
+        box.Transform.Position = new Vector3(-1.95f, y, 0);
+        box.Transform.Scale = new Vector3(0.9f);
+        box.Transform.Rotation = new Vector3(25, 35, 0);
+        box.Spin = new Vector3(0, 15, 0);
+        box.Tint = blue;
+        SceneObject sharedBox = AddObject("cub (8 vârfuri)", sharedCube, _gouraud);
+        sharedBox.Transform.Position = new Vector3(-0.55f, y, 0);
+        sharedBox.Transform.Scale = new Vector3(0.9f);
+        sharedBox.Transform.Rotation = new Vector3(25, 35, 0);
+        sharedBox.Spin = new Vector3(0, 15, 0);
+        sharedBox.Tint = blue;
+
+        SceneObject lentil = AddObject("lentilă", lens, _gouraud);
+        lentil.Transform.Position = new Vector3(1.2f, y, 0);
+        lentil.Transform.Scale = new Vector3(1.5f, 0.4f, 1.5f);   // scalare NEUNIFORMĂ (P2)
+        lentil.Transform.Rotation = new Vector3(20, 0, 0);
+        lentil.Tint = new Color4(0.45f, 0.8f, 0.4f, 1.0f);
+
+        _wave = AddObject("suprafață ondulată", _waveSmooth, _gouraud);
+        _wave.Transform.Position = new Vector3(3.15f, y, 0);
+        _wave.Transform.Rotation = new Vector3(30, 0, 0);
+        _wave.Tint = new Color4(0.25f, 0.75f, 0.8f, 1.0f);
+
+        SceneObject ring = AddObject("tor", torus, _gouraud);
+        ring.Transform.Position = new Vector3(5.0f, y, 0);
+        ring.Transform.Rotation = new Vector3(60, 0, 0);
+        ring.Spin = new Vector3(0, 25, 0);
+        ring.Tint = new Color4(0.85f, 0.25f, 0.4f, 1.0f);
+
+        // Lumina se vede ca o sferă mică, desenată fără iluminare, în culoarea luminii.
+        _lamp = AddObject("lumina", lamp);
+        _lamp.ShowNormals = false;
+
+        ApplyShading();
     }
 
-    // --- P4: jucătorul ---------------------------------------------------------------------------
-
-    private void BuildPlayer(Mesh cube, Mesh disk)
-    {
-        SceneObject shadow = AddObject("umbra jucătorului", disk);
-        shadow.Tint = new Color4(0.05f, 0.05f, 0.08f, 1.0f);
-
-        SceneObject body = AddObject("jucător", cube);
-        body.Transform.Position = new Vector3(0.0f, 0.5f, 2.0f);
-
-        _player = new PlayerController(body, shadow, new Vector2(-8.0f, 0.0f), new Vector2(8.0f, 5.0f));
-    }
-
-    // --- P5*: sistemul solar, ierarhic -------------------------------------------------------
-
-    private void BuildSolarSystem(Mesh sphere)
-    {
-        // Pivoții (obiecte fără formă) poartă rotațiile; formele sunt copiii lor.
-        SceneObject system = AddObject("sistem", null);
-        system.Transform.Position = new Vector3(-2.0f, 4.0f, -12.0f);
-
-        SceneObject sun = AddObject("soare", sphere, system);
-        sun.Tint = new Color4(1.0f, 0.85f, 0.3f, 1.0f);
-        sun.Spin = new Vector3(0.0f, 10.0f, 0.0f);
-
-        SceneObject planetOrbit = AddObject("orbita planetei", null, system);
-        planetOrbit.Spin = new Vector3(0.0f, 40.0f, 0.0f);          // planeta face un tur în 9 s
-
-        SceneObject planet = AddObject("planetă", sphere, planetOrbit);
-        planet.Transform.Position = new Vector3(3.2f, 0.0f, 0.0f);
-        planet.Transform.Scale = new Vector3(0.45f);
-        planet.Tint = new Color4(0.3f, 0.6f, 1.0f, 1.0f);
-        planet.Spin = new Vector3(0.0f, 120.0f, 0.0f);
-
-        // Luna se rotește în jurul planetei: pivotul ei stă în centrul planetei, dar NU este copilul
-        // planetei (altfel ar moșteni și rotația planetei în jurul axei proprii).
-        SceneObject moonOrbit = AddObject("orbita lunii", null, planetOrbit);
-        moonOrbit.Transform.Position = planet.Transform.Position;
-        moonOrbit.Spin = new Vector3(0.0f, 150.0f, 0.0f);
-
-        SceneObject moon = AddObject("lună", sphere, moonOrbit);
-        moon.Transform.Position = new Vector3(0.9f, 0.0f, 0.0f);
-        moon.Transform.Scale = new Vector3(0.15f);
-        moon.Tint = new Color4(0.8f, 0.8f, 0.85f, 1.0f);
-    }
-
-    // --- Actualizarea, la fiecare cadru --------------------------------------------------------
+    /// <summary>Suprafața ondulată: înălțimea y în funcție de (x, z).</summary>
+    private static float Wave(float x, float z) =>
+        0.18f * MathF.Sin(3.0f * x) * MathF.Cos(2.5f * z) + 0.08f * MathF.Sin(4.0f * z + 1.0f);
 
     public override void Update(float dt, Input input)
     {
-        base.Update(dt, input);   // Spin (sistemul solar)
+        base.Update(dt, input);
 
-        if (input.WasPressed(Restart))
+        if (input.WasPressed(NextShading))
         {
-            foreach (var lane in _lanes) lane.Tween.Restart();
-            _pathTime = 0.0f;
-            _player.Reset();
-            ConsolePanel.PrintMessage("animațiile au repornit");
-        }
-        if (input.WasPressed(ToggleEase))
-        {
-            bool linear = _path.Ease == Easing.Linear;
-            _path.Ease = linear ? Easing.EaseInOut : Easing.Linear;
-            ConsolePanel.PrintMessage($"traseul bilei: {(linear ? "EaseInOut (oprire la fiecare cheie)" : "Linear")}");
+            _shading = (_shading + 1) % ShadingNames.Length;
+            ApplyShading();
+            ConsolePanel.PrintMessage($"umbrire: {ShadingNames[_shading]}");
         }
 
-        // P2: fiecare tween avansează cu timpul de joc; valoarea lui devine poziția cubului.
-        foreach (var lane in _lanes)
+        if (input.WasPressed(NextTessellation))
         {
-            lane.Tween.Update(dt);
-            lane.Cube.Transform.Position = lane.Tween.Value;
+            _tessellation = (_tessellation + 1) % Tessellations.Length;
+            var (slices, stacks) = Tessellations[_tessellation];
+            _sphereMesh = ReplaceMesh(_sphereMesh, Shapes.Sphere(0.6f, slices, stacks));
+            ConsolePanel.PrintMessage($"sferele: {slices} × {stacks} ({_sphereMesh.VertexCount} vârfuri, {_sphereMesh.TriangleCount} triunghiuri)");
         }
 
-        // P3: pista nu are timp propriu; scena ține ceasul pistei și îi cere valoarea.
-        _pathTime += dt;
-        _ball.Transform.Position = _path.Sample(_pathTime);
+        if (input.WasPressed(ToggleFaceted))
+        {
+            _faceted = !_faceted;
+            _wave.Mesh = _faceted ? _waveFaceted : _waveSmooth;
+            ConsolePanel.PrintMessage($"suprafața ondulată: {(_faceted ? $"fațetată ({_waveFaceted.VertexCount} vârfuri)" : $"netedă ({_waveSmooth.VertexCount} vârfuri)")}");
+        }
 
-        // P4: jucătorul citește acțiunile și se mișcă.
-        _player.Update(dt, input);
+        _lamp.Transform.Position = Light.Position;
+        _lamp.Tint = new Color4(Light.Color.X, Light.Color.Y, Light.Color.Z, 1.0f);
+        CopyMaterialValues();
+    }
+
+    /// <summary>Parametrii se reglează pe materialul Gouraud; programul Phong primește aceleași valori.</summary>
+    private void CopyMaterialValues()
+    {
+        foreach (string name in new[] { "uKa", "uKd", "uKs", "uShininess" })
+        {
+            _phong.Uniforms.Set(name, _gouraud.Uniforms.Get<float>(name));
+        }
+    }
+
+    /// <summary>Tasta M: alege programul fiecărui obiect luminat.</summary>
+    private void ApplyShading()
+    {
+        foreach (SceneObject obj in Objects)
+        {
+            if (obj.Material != _gouraud && obj.Material != _phong) continue;
+            bool phong = _shading switch
+            {
+                0 => obj == _spherePhong,   // comparație: doar sfera din dreapta
+                1 => false,
+                _ => true,
+            };
+            obj.Material = phong ? _phong : _gouraud;
+        }
     }
 
     public override IEnumerable<string> Describe()
     {
         foreach (string line in base.Describe()) yield return line;
-        var first = _lanes[0];
-        yield return $"Easing (P2)    : progres liniar {first.Tween.Progress:F2}; " +
-                     string.Join("  ", _lanes.Select(l => $"{l.Name} x={l.Cube.Transform.Position.X:F2}"));
-        yield return $"Traseu (P3)    : t = {_pathTime % _path.Duration:F2} / {_path.Duration:F1} s   " +
-                     $"easing: {(_path.Ease == Easing.Linear ? "Linear" : "EaseInOut")}   bilă: {Fmt(_ball.Transform.Position)}";
-        yield return $"Jucător (P4)   : {Fmt(_player.Position)}   {_player.State}   " +
-                     $"încărcare {_player.Charge:P0}   v_y = {_player.VerticalSpeed:F2}";
+        var (slices, stacks) = Tessellations[_tessellation];
+        yield return $"Umbrire        : {ShadingNames[_shading]}";
+        yield return $"Sferele        : {slices} × {stacks}, {_sphereMesh.VertexCount} vârfuri";
+        yield return $"Suprafața      : {(_faceted ? "fațetată" : "netedă")}, {(_faceted ? _waveFaceted : _waveSmooth).VertexCount} vârfuri";
     }
-
-    private static string Fmt(Vector3 v) => $"({v.X:F2}, {v.Y:F2}, {v.Z:F2})";
 }

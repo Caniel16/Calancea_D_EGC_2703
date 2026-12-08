@@ -3,9 +3,11 @@ using OpenTK.Mathematics;
 namespace Egc;
 
 /// <summary>
-/// NOU: o animație "de la A la B" (secțiunea 3.3): valoarea merge de la From la To în Duration secunde,
+/// O animație "de la A la B" (laboratorul 6, secțiunea 3.3): valoarea merge de la From la To în Duration secunde,
 /// cu o funcție de easing. Tween-ul doar CALCULEAZĂ valoarea (Value); scena o copiază unde are nevoie
 /// (poziție, scalare, unghiuri...). Cu PingPong = true, animația merge și se întoarce, la nesfârșit.
+/// În laboratorul 7 valoarea animată este de obicei o UNIFORMĂ: o culoare RGB (Vector3 = vec3)
+/// sau un singur număr (Tween.Float și Scalar, care folosesc doar componenta X).
 /// </summary>
 public sealed class Tween
 {
@@ -50,10 +52,19 @@ public sealed class Tween
     {
         get
         {
-            // TODO 6.2 (b): Vector3.Lerp(From, To, ...), cu Ease aplicat pe Progress
             return Vector3.Lerp(From, To, Ease(Progress));
         }
     }
+
+    /// <summary>NOU: un tween pentru un singur număr (folosește componenta X).</summary>
+    public static Tween Float(float from, float to, float duration, EasingFunction ease, bool pingPong = false) =>
+        new(new Vector3(from, 0, 0), new Vector3(to, 0, 0), duration, ease, pingPong);
+
+    /// <summary>NOU: valoarea curentă a unui tween creat cu Tween.Float.</summary>
+    public float Scalar => Value.X;
+
+    /// <summary>NOU: pornește o animație nouă a unui număr, din valoarea curentă spre <paramref name="to"/>.</summary>
+    public void GoTo(float to, float duration) => GoTo(new Vector3(to, 0, 0), duration);
 
     /// <summary>Avansează animația cu <paramref name="dt"/> secunde (timp de joc).</summary>
     public void Update(float dt)

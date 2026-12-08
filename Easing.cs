@@ -4,7 +4,7 @@ namespace Egc;
 public delegate float EasingFunction(float t);
 
 /// <summary>
-/// NOU: funcțiile de easing (secțiunea 3). Toate pornesc din 0 și ajung în 1, deci animația
+/// Funcțiile de easing (laboratorul 6, secțiunea 3). Toate pornesc din 0 și ajung în 1, deci animația
 /// începe și se termină în aceleași puncte; diferă doar viteza pe drum.
 /// </summary>
 public static class Easing
@@ -21,15 +21,14 @@ public static class Easing
     /// <summary>Pornește repede și frânează la sosire.</summary>
     public static float EaseOut(float t)
     {
-        // TODO 6.2 (a): 1 - (1 - t)²   (EaseIn "întoarsă")
-        float u = 1.0f - t;
-        return 1.0f - u * u;
+        // laboratorul 6: 1 - (1 - t)²   (EaseIn "întoarsă")
+        return 1.0f - (1.0f - t) * (1.0f - t);
     }
 
     /// <summary>Pornește încet, accelerează, apoi frânează la sosire.</summary>
     public static float EaseInOut(float t)
     {
-        // TODO 6.2 (a): t² · (3 - 2t)
+        // laboratorul 6: t² · (3 - 2t)
         return t * t * (3.0f - 2.0f * t);
     }
 
